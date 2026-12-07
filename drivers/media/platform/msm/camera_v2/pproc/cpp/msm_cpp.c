@@ -824,6 +824,7 @@ static void msm_cpp_iommu_fault_handler(struct iommu_domain *domain,
 	struct msm_device_queue *queue = NULL;
 	int32_t ifd, ofd, dfd, t0fd, t1fd;
 	int counter = 0;
+	bool no_active_work;
 	u32 result;
 
 	if (token) {
@@ -879,6 +880,8 @@ static void msm_cpp_iommu_fault_handler(struct iommu_domain *domain,
 
 		queue = &cpp_timer.data.cpp_dev->processing_q;
 		queue_len = queue->len;
+		no_active_work = (cpp_dev->state != CPP_STATE_ACTIVE) &&
+			!queue_len && !cpp_dev->stream_cnt;
 		if (!queue_len)
 			pr_err("%s:%d: Invalid queuelen\n", __func__, __LINE__);
 
@@ -905,7 +908,14 @@ static void msm_cpp_iommu_fault_handler(struct iommu_domain *domain,
 			}
 		}
 		msm_cpp_flush_queue_and_release_buffer(cpp_dev, queue_len);
-		cpp_dev->fault_status = CPP_IOMMU_FAULT_RECOVERED;
+		if (no_active_work) {
+			msm_camera_io_w_mb(0x00, cpp_dev->cpp_hw_base + 0xC);
+			msm_camera_io_w(0xFFFFF, cpp_dev->cpp_hw_base + 0x14);
+			enable_irq(cpp_dev->irq->start);
+			cpp_dev->fault_status = CPP_IOMMU_FAULT_NONE;
+		} else {
+			cpp_dev->fault_status = CPP_IOMMU_FAULT_RECOVERED;
+		}
 		pr_err("fault recovery successful\n");
 	}
 }
@@ -1152,6 +1162,22 @@ static int cpp_init_hardware(struct cpp_device *cpp_dev)
 	}
 	pr_err("stream_cnt:%d\n", cpp_dev->stream_cnt);
 	cpp_dev->stream_cnt = 0;
+	/* Ensure AXI halt is cleared and CPP HW is reset before booting FW */
+	msm_camera_io_w(0x0, cpp_dev->cpp_hw_base + 0x16C);
+	if (cpp_dev->state != CPP_STATE_BOOT) {
+		int rst_cnt = 0;
+
+		msm_camera_io_w(0xB, cpp_dev->cpp_hw_base + 0xC);
+		msm_camera_io_w(0xFFFFF, cpp_dev->cpp_hw_base + 0x14);
+		msm_camera_io_w(0x3FFFF, cpp_dev->cpp_hw_base + 0x8);
+		while (rst_cnt < MSM_CPP_POLL_RETRIES) {
+			if (msm_camera_io_r(cpp_dev->cpp_hw_base + 0x10) & 0x1)
+				break;
+			usleep_range(100, 200);
+			rst_cnt++;
+		}
+		msm_camera_io_w(0xFFFFF, cpp_dev->cpp_hw_base + 0x14);
+	}
 	if (cpp_dev->fw_name_bin) {
 		msm_camera_enable_irq(cpp_dev->irq, false);
 		rc = cpp_load_fw(cpp_dev, cpp_dev->fw_name_bin);
@@ -1616,6 +1642,8 @@ static int cpp_close_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 		pr_debug("CPP reset done counter %d result 0x%x\n",
 			counter, result);
 
+		/* Release AXI halt so next power-up starts from clean state */
+		msm_camera_io_w(0x0, cpp_dev->cpp_hw_base + 0x16C);
 		msm_camera_io_w(0x0, cpp_dev->base + MSM_CPP_MICRO_CLKEN_CTL);
 		msm_cpp_clear_timer(cpp_dev);
 		cpp_release_hardware(cpp_dev);
