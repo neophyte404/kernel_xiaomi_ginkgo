@@ -1329,10 +1329,12 @@ static int32_t msm_cci_init(struct v4l2_subdev *sd,
 		return rc;
 	}
 
+	mutex_lock(&cci_dev->init_lock);
 	rc = cam_config_ahb_clk(NULL, 0, CAM_AHB_CLIENT_CCI,
 			CAM_AHB_SVS_VOTE);
 	if (rc < 0) {
 		pr_err("%s: failed to vote for AHB\n", __func__);
+		mutex_unlock(&cci_dev->init_lock);
 		return rc;
 	}
 
@@ -1375,6 +1377,7 @@ static int32_t msm_cci_init(struct v4l2_subdev *sd,
 					master].mutex_q[PRIORITY_QUEUE]);
 			mutex_unlock(&cci_dev->cci_master_info[master].mutex);
 		}
+		mutex_unlock(&cci_dev->init_lock);
 		return 0;
 	}
 	ret = msm_cci_pinctrl_init(cci_dev);
@@ -1512,6 +1515,7 @@ static int32_t msm_cci_init(struct v4l2_subdev *sd,
 		}
 	}
 	cci_dev->cci_state = CCI_STATE_ENABLED;
+	mutex_unlock(&cci_dev->init_lock);
 
 	return 0;
 
@@ -1537,6 +1541,7 @@ request_gpio_failed:
 	if (cam_config_ahb_clk(NULL, 0, CAM_AHB_CLIENT_CCI,
 		CAM_AHB_SUSPEND_VOTE) < 0)
 		pr_err("%s: failed to remove vote for AHB\n", __func__);
+	mutex_unlock(&cci_dev->init_lock);
 	return rc;
 }
 
@@ -1546,7 +1551,12 @@ static int32_t msm_cci_release(struct v4l2_subdev *sd)
 	uint8_t i = 0;
 	struct cci_device *cci_dev;
 
+	if (!sd)
+		return -EINVAL;
 	cci_dev = v4l2_get_subdevdata(sd);
+	if (!cci_dev)
+		return -EINVAL;
+	mutex_lock(&cci_dev->init_lock);
 	if (!cci_dev->ref_count || cci_dev->cci_state != CCI_STATE_ENABLED) {
 		pr_err("%s invalid ref count %d / cci state %d\n",
 			__func__, cci_dev->ref_count, cci_dev->cci_state);
@@ -1596,6 +1606,7 @@ ahb_vote_suspend:
 	if (cam_config_ahb_clk(NULL, 0, CAM_AHB_CLIENT_CCI,
 		CAM_AHB_SUSPEND_VOTE) < 0)
 		pr_err("%s: failed to remove vote for AHB\n", __func__);
+	mutex_unlock(&cci_dev->init_lock);
 	return rc;
 }
 
@@ -2119,6 +2130,7 @@ static int msm_cci_probe(struct platform_device *pdev)
 	}
 
 	new_cci_dev->ref_count = 0;
+	mutex_init(&new_cci_dev->init_lock);
 	new_cci_dev->base = msm_camera_get_reg_base(pdev, "cci", true);
 	if (!new_cci_dev->base) {
 		pr_err("%s: no mem resource?\n", __func__);
